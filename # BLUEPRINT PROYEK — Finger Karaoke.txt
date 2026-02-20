@@ -1,0 +1,626 @@
+# BLUEPRINT PROYEK — Web/App “Chord Player” (UI/UX setara chordify.net)
+Version: 0.9 (Blueprint Eksekusi)  
+Last updated: 2026-02-18  
+Scope dokumen: **Blueprint proyek end-to-end** yang memprioritaskan **UI/UX Song Page** seperti chordify.net (beat-grid + chord diagrams/overview + sidebar video + song details), plus arsitektur backend/ML agar “paste YouTube link → langsung jadi seperti gambar”.
+
+> Catatan: dokumen ini **bukan** reverse-engineering internal chordify.net. Ini blueprint implementasi produk serupa dengan **praktik teknik yang valid** dan **perilaku UI yang dipublikasikan** oleh Chordify (lihat “Public references”).
+
+---
+
+## 0) Prinsip Produk (agar “kerasa chordify”)
+1) **Song Page layout muncul duluan** (instant), bukan menunggu analisis.  
+   - Saat analyzing: tampil skeleton beat-grid + skeleton diagrams + status kecil.
+2) **Beat-grid adalah pusat pengalaman**: kotak beat, chord label di beat perubahan, barline tebal/dark.
+3) **Kontrol latihan selalu terlihat**: loop/tempo/capo/transpose di toolbar, dekat transport.
+4) **Sidebar kanan** selalu ada: embed video + Song Details (key/bpm/chords) + rating.
+5) **Interaksi minimal tapi tajam**: klik beat = seek, drag range = loop, animated diagrams = mengikuti playhead.
+6) **Transparan tentang keterbatasan**: transpose display-only (audio pitch tidak ikut berubah) sampai ada pitch-shift.
+
+---
+
+## 1) Target Rilis & Scope
+### MVP (wajib untuk “Song Page seperti gambar”)
+- Paste YouTube link → buat song page → analyzing → ready
+- YouTube embed (play/pause/seek)
+- Beat-grid render + playhead sync
+- Chord Diagrams (Guitar) + Animated toggle + Summary
+- Chord Overview tab
+- Loop (drag select)
+- Tempo (YouTube playbackRate-based)
+- Capo (ubah chord shapes)
+- Transpose (display-only)
+- Song Details: chord chips, key, bpm, jam sessions, last modified
+- Rating sederhana (1–5)
+
+### V1 (setelah MVP stabil)
+- Editor chord di web (move/add/delete/replace, copy–paste range, shift alignment, undo/redo)
+- Export PDF chord sheet + MIDI
+- Setlists
+
+### V2
+- Mobile player parity + offline pack + tuner/metronome/live chord detection (opsional)
+
+---
+
+## 2) Wireflow (screen-by-screen)
+### S0 — Home / Import
+**Komponen**
+- `ImportBar` (input URL, tombol Go)
+- “Recent songs” (opsional)
+
+**Validasi**
+- Format URL YouTube video
+
+**Aksi**
+- Submit URL → `POST /imports/youtube`
+
+**Transisi**
+- sukses → redirect ke `/songs/:song_id` (S2)
+- invalid → tampil error inline (tetap S0)
+
+---
+
+### S2 — Song Page (Analyzing) — layout final langsung muncul
+**Harus terlihat (persis layout gambar)**
+- Header + transport (play/pause, time, duration)
+- Toolbar (count-off, volume, instrument, loop, tempo, capo, transpose, …)
+- Beat-grid skeleton (kotak beat + barline) tanpa label chord
+- Panel bawah: tab “Chord diagrams” (default), toggle Animated, tombol Summary (disabled/skeleton)
+- Sidebar kanan: embed YouTube + Song Details placeholder
+
+**Status**
+- Badge kecil: “Analyzing chords… 0–100%”
+
+**Data**
+- `GET /songs/:id/player` → `analysis.status=analyzing`
+
+**Transisi**
+- polling sampai `ready` → S3
+- jika `blocked/failed` → S4
+
+---
+
+### S3 — Song Page (Ready)
+**Beat-grid**
+- chord label muncul di beat perubahan
+- barline tebal/dark
+- playhead highlight sinkron
+
+**Panel bawah**
+- Diagrams guitar muncul
+- Animated ON (default)
+- Summary menampilkan chord unik
+- Overview tab menampilkan semua chord & cursor posisi
+
+**Sidebar**
+- Song Details terisi (key/bpm/chord chips/jam sessions/last modified)
+- Rating aktif
+
+---
+
+### S4 — Song Page (Blocked/Failed)
+**Layout tetap sama**, hanya isi berubah:
+- Banner: “We can’t analyze this video”
+- CTA: “Try another link” + (opsional) “Upload audio instead”
+- Beat-grid tetap skeleton / kosong
+
+---
+
+## 3) Spesifikasi UI/UX (detail “selevel chordify”)
+
+### 3.1 Layout Grid (Desktop)
+- Kontainer utama 2 kolom:
+  - Left: 68–72% (player + grid + chord panel)
+  - Right: 28–32% (video + details)
+- Left area:
+  - Row 1: Title + actions (Share, Fav, Menu)
+  - Row 2: Transport bar (Play/Pause + time)
+  - Row 3: Toolbar fitur
+  - Row 4: Beat-grid (horizontal scroll)
+  - Row 5: Lyrics placeholder (optional, disabled di MVP)
+  - Row 6: Chord panel (Diagrams/Overview + Animated/Summary)
+
+### 3.2 Beat-grid (inti)
+**Definisi**
+- 1 beat = 1 cell (kotak)
+- 4/4 default (MVP), barline tiap 4 beat
+- chord label hanya di beat saat chord berubah
+- cell tanpa label = chord sebelumnya masih aktif
+
+**Visual tokens**
+- Cell width (normal): 52px, height: 44px
+- Barline: 2px solid #3A3A3A
+- Gridline: 1px solid #E5E7EB
+- Active beat fill: #DDEAFE, outline #2F6FED
+- Chord text: 14px semibold, warna #111827
+- Uncertain chord: text #6B7280 + ikon “?” (opsional)
+
+**Interaksi**
+- Click cell → seek ke `beats[index].t_start`
+- Drag select range → set loop:
+  - selection overlay biru 20%
+  - handles start/end untuk resize
+- Hover cell → highlight border
+- Scroll horizontal dengan wheel/trackpad; shift+wheel untuk horizontal (opsional)
+
+**Virtualization**
+- Wajib jika lagu panjang: render window ± 3–5 layar di depan/belakang
+
+**Algoritma chord label**
+- Frontend render label jika `beat_to_chord_label[beatIndex] != null`
+- Highlight chord aktif berdasarkan segment yang mencakup currentTime
+
+---
+
+### 3.3 Toolbar (ikon seperti gambar)
+Urutan ikon (meniru “feel”):
+- Count-off (3,2,1)
+- Volume
+- Instrument
+- Loop
+- Tempo
+- Capo
+- Transpose
+- Sections (disabled MVP)
+- Simplify (disabled MVP)
+- Tuner (disabled MVP)
+- Edit (disabled MVP)
+
+**Tempo**
+- Mode MVP: `youtube_playback_rate` (0.5/0.75/1/1.25/1.5/2 tergantung availability)
+- UI menampilkan “100%” dan dropdown rate yang tersedia
+
+**Transpose**
+- display-only: -12..+12 semitone
+- label kecil: “Display only” / tooltip “Audio pitch not changed”
+
+**Capo**
+- 0..12
+- Mengubah diagram shapes + chord names (opsi):
+  - Opsi A (lebih sederhana): chord names tetap hasil transpose, capo hanya ubah shapes
+  - Opsi B: capo mengubah shapes + tampilkan “capo chord names” (butuh aturan konsisten)
+  - MVP rekomendasi: Opsi A (mengurangi kebingungan)
+
+---
+
+### 3.4 Chord Panel (Diagrams / Overview)
+**Diagrams (default)**
+- Horizontal row chord diagrams
+- Active chord diagram: scale 1.05 + outline biru
+- Animated toggle:
+  - ON: auto-scroll panel mengikuti playhead
+  - OFF: manual scroll
+
+**Summary**
+- Modal/side drawer: list chord unik + count
+- click chord → jump ke kemunculan pertama + highlight
+
+**Overview**
+- Menampilkan semua chord (unique + timeline mini)
+- Cursor posisi sekarang jelas (line tipis)
+
+---
+
+### 3.5 Sidebar kanan (Video + Song Details)
+**YouTube**
+- Iframe embed (YouTube Player)
+- Menyediakan kontrol play/pause/seek via API
+
+**Song Details**
+- Chips chord unik (maks 8, sisanya “+N”)
+- Key (string)
+- BPM (number)
+- Jam sessions (counter internal: berapa kali user memulai playback atau session latihan)
+- Last modified (timestamp)
+- Rating (1–5) + “Thanks”
+
+---
+
+### 3.6 Loading States (penting)
+**Analyzing**
+- Grid skeleton: kotak ada, barline ada, text kosong
+- Diagrams skeleton: 5–7 placeholder boxes
+- Song Details: placeholder “—”
+- Progress small (tidak mengambil fokus)
+
+**Ready**
+- Fade-in chord labels (200ms)
+- Jangan menggeser layout (avoid CLS)
+
+**Error**
+- Banner inline di atas grid
+- CTA jelas
+
+---
+
+## 4) Komponen UI — Props & Error Cases
+
+### `ImportBar`
+Props:
+- `value`, `onChange`, `onSubmit`, `isLoading`, `error`
+
+Error cases:
+- invalid_url
+- unsupported_url_type
+- rate_limited
+
+---
+
+### `SongPageShell`
+Props:
+- `songId`
+
+State:
+- `playerDataStatus: loading|ready|error`
+- `analysisStatus: queued|analyzing|ready|failed|blocked`
+- `polling: on/off`
+
+---
+
+### `YouTubeEmbedPane`
+Props:
+- `videoId`, `startSeconds`
+- callbacks: `onReady`, `onError`, `onStateChange`
+
+Error cases:
+- embed disabled / private / removed
+- network/timeout
+
+---
+
+### `HeaderTransport`
+Props:
+- `title`, `artist`, `currentTimeSec`, `durationSec`, `isPlaying`
+- `onPlayPause`, `onShare`, `onFavorite`, `onMenu`
+
+---
+
+### `PracticeToolbar`
+Props:
+- `countOffOn`
+- `songVolume`
+- `instrument`, `availableInstruments`
+- `loopState`
+- `tempoRate`, `availableRates`
+- `capoFret`
+- `transposeSemitones`
+
+Error cases:
+- playbackRate not supported → fallback to nearest + toast
+
+---
+
+### `BeatGrid`
+Props:
+- `beats[]`
+- `beatToChordLabel{}` (sparse)
+- `activeBeatIndex`
+- `loopSelection`
+- `zoomLevel`
+- handlers: `onBeatClick`, `onLoopSet`, `onLoopResize`
+
+Error cases:
+- beats null (analyzing) → skeleton
+- beats too large → ensure virtualization
+
+---
+
+### `ChordPanel`
+Props:
+- `tab`, `animated`, `summaryOpen`
+- `uniqueChords[]`
+- `diagramsByChordId{}`
+- `activeChordId`
+- handlers: `onTabChange`, `onAnimatedToggle`, `onSummaryOpen`, `onChordClick`
+
+Error cases:
+- missing diagram → fallback text
+
+---
+
+### `SongDetailsCard`
+Props:
+- `key`, `bpm`, `chordChips[]`, `jamSessions`, `lastModified`
+- `onRate(rating)`
+
+Error cases:
+- null values while analyzing → show `—`
+
+---
+
+## 5) State Machine (ringkas)
+
+### Import flow
+- `idle → validating → submitting → redirecting → done`
+- `idle → error_invalid_url`
+- `submitting → error_api`
+
+### Song page flow
+- `init → loading → analyzing → ready`
+- `analyzing → blocked|failed`
+
+**Rule:** layout tetap, hanya konten berubah.
+
+---
+
+## 6) Kontrak API (minimum untuk render UI “seperti gambar”)
+
+### 6.1 `POST /imports/youtube`
+Tujuan: buat song + mulai job analisis (atau cache hit)
+
+Request:
+```json
+{
+  "url": "https://www.youtube.com/watch?v=VIDEO_ID",
+  "client_request_id": "uuid",
+  "preferred_instrument": "guitar"
+}
+Response (201):
+
+{
+  "import_id": "imp_123",
+  "song_id": "song_456",
+  "status": "queued",
+  "cached_hit": false,
+  "source": { "type": "youtube", "video_id": "VIDEO_ID" }
+}
+Response (200 cache hit):
+
+{
+  "import_id": "imp_999",
+  "song_id": "song_456",
+  "status": "ready",
+  "cached_hit": true,
+  "source": { "type": "youtube", "video_id": "VIDEO_ID" }
+}
+Error:
+
+400 invalid_url
+
+422 unsupported_url_type
+
+404 video_not_found
+
+429 rate_limited
+
+503 temporarily_unavailable
+
+6.2 GET /songs/:id/player
+Tujuan: 1 endpoint untuk semua kebutuhan render Song Page (layout gambar)
+
+Response (analyzing):
+
+{
+  "song": {
+    "id": "song_456",
+    "title": "…",
+    "artist_or_channel": "…",
+    "duration_sec": 281,
+    "source": { "type": "youtube", "video_id": "VIDEO_ID" }
+  },
+  "analysis": {
+    "status": "analyzing",
+    "progress_pct": 35,
+    "model_version": "cr_v1.0",
+    "updated_at": "2026-02-18T10:10:00Z"
+  },
+  "ui_defaults": {
+    "instrument": "guitar",
+    "tab": "diagrams",
+    "animated": true,
+    "zoom_level": "normal"
+  },
+  "practice_capabilities": {
+    "tempo_mode": "youtube_playback_rate",
+    "transpose_mode": "display_only",
+    "capo_supported": true,
+    "loop_supported": true,
+    "count_off_supported": true
+  },
+  "song_details": {
+    "key": null,
+    "bpm": null,
+    "chords_unique": [],
+    "jam_sessions": 0,
+    "last_modified": "2026-02-18T10:09:00Z"
+  },
+  "beat_grid": null,
+  "chord_track": null,
+  "diagrams": null
+}
+Response (ready):
+
+{
+  "song": {
+    "id": "song_456",
+    "title": "Terang Dunia - KA Worship",
+    "artist_or_channel": "Monalisa Gina",
+    "duration_sec": 281,
+    "source": { "type": "youtube", "video_id": "VIDEO_ID" }
+  },
+  "analysis": {
+    "status": "ready",
+    "progress_pct": 100,
+    "model_version": "cr_v1.0",
+    "updated_at": "2026-02-18T10:12:10Z"
+  },
+  "ui_defaults": {
+    "instrument": "guitar",
+    "tab": "diagrams",
+    "animated": true,
+    "zoom_level": "normal"
+  },
+  "practice_capabilities": {
+    "tempo_mode": "youtube_playback_rate",
+    "transpose_mode": "display_only",
+    "capo_supported": true,
+    "loop_supported": true,
+    "count_off_supported": true
+  },
+  "song_details": {
+    "key": "F",
+    "bpm": 107,
+    "chords_unique": [
+      { "id": "c_C", "label": "C", "count": 24 },
+      { "id": "c_Bb", "label": "Bb", "count": 18 },
+      { "id": "c_F", "label": "F", "count": 20 },
+      { "id": "c_Dm", "label": "Dm", "count": 16 }
+    ],
+    "jam_sessions": 9,
+    "last_modified": "2026-02-18T10:12:10Z"
+  },
+  "beat_grid": {
+    "meter": "4/4",
+    "beats_per_bar": 4,
+    "beats": [
+      { "index": 0, "t_start": 0.00, "t_end": 0.56, "bar_index": 0, "beat_in_bar": 1, "is_bar_line": true }
+    ]
+  },
+  "chord_track": {
+    "version": "auto",
+    "uncertain_threshold": 0.55,
+    "segments": [
+      { "t0": 0.00, "t1": 2.24, "chord_id": "c_Bb", "label": "Bb", "confidence": 0.78 }
+    ],
+    "beat_to_chord_label": {
+      "0": "Bb",
+      "1": null,
+      "2": null,
+      "3": null
+    }
+  },
+  "diagrams": {
+    "instrument": "guitar",
+    "tuning": ["E2","A2","D3","G3","B3","E4"],
+    "chords": {
+      "c_Bb": { "fret_start": 1, "frets": [1,3,3,3,1,1] },
+      "c_Dm": { "fret_start": 1, "frets": [null,null,0,2,3,1] }
+    }
+  }
+}
+Response (blocked/failed):
+
+{
+  "song": { "id": "song_456", "source": { "type": "youtube", "video_id": "VIDEO_ID" } },
+  "analysis": { "status": "blocked", "reason_code": "unavailable_or_not_permitted", "message": "We can't analyze this video." },
+  "fallback_actions": [{ "type": "try_another_link" }, { "type": "upload_audio_instead" }]
+}
+Caching:
+
+ready: Cache-Control: private, max-age=3600 + ETag
+
+analyzing: Cache-Control: private, max-age=5
+
+7) Event Tracking (khusus modul Song Page)
+Minimal events:
+
+import_submitted {url_type}
+
+song_page_opened {song_id}
+
+analysis_status_changed {status, progress}
+
+play_clicked {pos_sec, countOff, loopOn}
+
+pause_clicked {pos_sec}
+
+seek_grid_clicked {beat_index, to_sec}
+
+loop_set {start_beat, end_beat}
+
+tempo_changed {rate}
+
+capo_changed {fret}
+
+transpose_changed {semitones}
+
+tab_changed {tab}
+
+animated_toggled {on}
+
+summary_opened
+
+rating_submitted {rating}
+
+8) Backend Blueprint (ringkas, untuk mendukung UX)
+Services
+api-gateway (REST)
+
+song-service (metadata + library)
+
+import-service (YouTube import orchestration)
+
+analysis-worker (job queue consumer)
+
+ml-inference (chord + beat models)
+
+diagram-service (mapping chord label → guitar shapes)
+
+telemetry-service (events)
+
+Storage
+DB: songs, imports, analysis_jobs, chord_tracks, beat_grids, ratings, jam_sessions
+
+Cache: Redis (job progress, hot song payload)
+
+Object storage (jika kalian juga support upload audio)
+
+Job status
+queued → analyzing → ready
+
+failed → retry policy
+
+blocked → no retry, show CTA
+
+9) Frontend Implementation Notes (agar benar-benar mirip)
+Render SongPageShell sebelum data siap
+
+Gunakan skeleton dan hindari layout shift
+
+BeatGrid virtualization + constant cell sizes
+
+Sync playhead: gunakan requestAnimationFrame + player.getCurrentTime() sampling, lalu map ke activeBeatIndex (binary search beats array)
+
+Seek on click: player.seekTo(beats[i].t_start, true)
+
+Tempo: gunakan getAvailablePlaybackRates() untuk isi dropdown, lalu setPlaybackRate(rate)
+
+10) Ticket Breakdown (ringkas, siap dibagi)
+FE (MVP)
+S0 ImportBar + validation + submit
+
+SongPageShell layout (grid 2 kolom) + skeleton states
+
+YouTubeEmbedPane + player control hooks
+
+BeatGrid render + virtualization + click-to-seek
+
+Loop drag-select + handles
+
+PracticeToolbar (tempo/capo/transpose/volume/countoff)
+
+ChordPanel (Diagrams + Animated + Summary + Overview)
+
+SongDetailsCard + rating
+
+BE (MVP)
+POST /imports/youtube + idempotency
+
+GET /songs/:id/player (analyzing/ready/blocked payload)
+
+job queue + progress tracking
+
+persistence chord_track + beat_grid
+
+jam sessions counter + rating endpoints (optional embed in player endpoint)
+
+QA
+Sync drift tests
+
+Loop correctness
+
+Tempo rate availability fallback
+
+Error banners (blocked/failed)
+
+Performance: long songs virtualization
